@@ -1176,15 +1176,17 @@ SdMmcHcInitPowerVoltage (
 }
 
 /**
-  Set the voltage regulator for I/O signaling.
+  Set the host and external regulator signaling voltage.
 
-  @param[in] PciIo          The PCI IO protocol instance.
-  @param[in] Slot           The slot number of the SD card to send the command to.
-  @param[in] Voltage        The signaling voltage.
+  Retains the Raspberry Pi sdmmc-dev extension for GPIO-controlled regulators.
+  The caller stops the SD clock before switching a running card to 1.8V.
 
-  @retval EFI_SUCCESS       The voltage is supplied successfully.
-  @retval Others            The voltage isn't supplied successfully.
-
+  @param[in] ControllerHandle  Handle passed to the platform override.
+  @param[in] PciIo             PCI I/O protocol of the host.
+  @param[in] Slot              SD slot index.
+  @param[in] Voltage           Requested I/O voltage.
+  @retval EFI_SUCCESS         Both regulators were updated and readback matched.
+  @retval Others              Invalid voltage, I/O or platform callback failure.
 **/
 EFI_STATUS
 SdMmcHcSetSignalingVoltage (
@@ -1197,26 +1199,23 @@ SdMmcHcSetSignalingVoltage (
   EFI_STATUS  Status;
   UINT8       HostCtrl2;
 
-  //
-  // Set the internal regulator first.
-  //
   switch (Voltage) {
     case SdMmcSignalingVoltage33:
-      HostCtrl2 = ~SD_MMC_HC_CTRL_1V8_SIGNAL;
-      SdMmcHcAndMmio (PciIo, Slot, SD_MMC_HC_HOST_CTRL2, sizeof (HostCtrl2), &HostCtrl2);
+      HostCtrl2 = (UINT8)~SD_MMC_HC_CTRL_1V8_SIGNAL;
+      Status = SdMmcHcAndMmio (PciIo, Slot, SD_MMC_HC_HOST_CTRL2, sizeof (HostCtrl2), &HostCtrl2);
       break;
     case SdMmcSignalingVoltage18:
       HostCtrl2 = SD_MMC_HC_CTRL_1V8_SIGNAL;
-      SdMmcHcOrMmio (PciIo, Slot, SD_MMC_HC_HOST_CTRL2, sizeof (HostCtrl2), &HostCtrl2);
+      Status = SdMmcHcOrMmio (PciIo, Slot, SD_MMC_HC_HOST_CTRL2, sizeof (HostCtrl2), &HostCtrl2);
       break;
     default:
-      ASSERT (FALSE);
       return EFI_INVALID_PARAMETER;
   }
 
-  //
-  // Some controllers rely on an external regulator.
-  //
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
   if ((mOverride != NULL) && (mOverride->NotifyPhase != NULL)) {
     Status = mOverride->NotifyPhase (
                           ControllerHandle,
@@ -1225,12 +1224,7 @@ SdMmcHcSetSignalingVoltage (
                           &Voltage
                           );
     if (EFI_ERROR (Status)) {
-      DEBUG ((
-        DEBUG_ERROR,
-        "%a: SD/MMC set signaling voltage notifier callback failed - %r\n",
-        __func__,
-        Status
-        ));
+      DEBUG ((DEBUG_ERROR, "%a: external signaling regulator failed: %r\n", __func__, Status));
       return Status;
     }
   }
@@ -1242,10 +1236,7 @@ SdMmcHcSetSignalingVoltage (
     return Status;
   }
 
-  HostCtrl2 &= SD_MMC_HC_CTRL_1V8_SIGNAL;
-  if (((Voltage == SdMmcSignalingVoltage33) && (HostCtrl2 != 0)) ||
-      ((Voltage == SdMmcSignalingVoltage18) && (HostCtrl2 == 0)))
-  {
+  if (((HostCtrl2 & SD_MMC_HC_CTRL_1V8_SIGNAL) != 0) != (Voltage == SdMmcSignalingVoltage18)) {
     return EFI_DEVICE_ERROR;
   }
 

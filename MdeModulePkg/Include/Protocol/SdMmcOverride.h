@@ -82,6 +82,7 @@ typedef enum {
   SdMmcMmcHs400,
 } SD_MMC_BUS_MODE;
 
+// Platform extension retained from the Raspberry Pi sdmmc-dev port.
 typedef enum {
   SdMmcSignalingVoltage33,
   SdMmcSignalingVoltage18
@@ -95,6 +96,9 @@ typedef enum {
   EdkiiSdMmcUhsSignaling,
   EdkiiSdMmcSwitchClockFreqPost,
   EdkiiSdMmcGetOperatingParam,
+  // PhaseData points to SD_MMC_SIGNALING_VOLTAGE. Called after the host
+  // voltage bit is written, before settling and readback, with the SD clock
+  // stopped for the 1.8V transition. Allows an external I/O regulator to track it.
   EdkiiSdMmcSetSignalingVoltage
 } EDKII_SD_MMC_PHASE_TYPE;
 

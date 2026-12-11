@@ -1235,16 +1235,33 @@ SdCardIdentification (
   PassThru         = &Private->PassThru;
   ControllerHandle = Private->ControllerHandle;
 
-Voltage33Retry:
-  //
-  // Start at 3.3V.
-  // Note that if we got here from a failed 1.8V switching attempt,
-  // the card should've been power cycled to reset its own voltage level.
-  //
-  Status = SdMmcHcSetSignalingVoltage (ControllerHandle, PciIo, Slot, SdMmcSignalingVoltage33);
+  Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_CTRL_VER, TRUE, sizeof (ControllerVer), &ControllerVer);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdCardIdentification: Couldn't set 3.3V signaling: %r\n", Status));
     return Status;
+  }
+
+Voltage33Retry:
+  // Restore the external I/O regulator as well as the host bit. This also
+  // handles firmware that left the SD bus at 1.8V before handing off to UEFI.
+  // HOST_CTRL2 is only defined starting with SDHCI 3.0. Keep the clock stopped
+  // while changing either regulator, including on the 3.3V retry path.
+  if (((ControllerVer & 0xFF) >= SD_MMC_HC_CTRL_VER_300) &&
+      ((ControllerVer & 0xFF) <= SD_MMC_HC_CTRL_VER_420))
+  {
+    Status = SdMmcHcStopClock (PciIo, Slot);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Status = SdMmcHcSetSignalingVoltage (ControllerHandle, PciIo, Slot, SdMmcSignalingVoltage33);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Status = SdMmcHcStartSdClock (PciIo, Slot);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
   }
 
   //
@@ -1309,11 +1326,6 @@ Voltage33Retry:
     Xpc = FALSE;
   }
 
-  Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_CTRL_VER, TRUE, sizeof (ControllerVer), &ControllerVer);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
   if (((ControllerVer & 0xFF) >= SD_MMC_HC_CTRL_VER_300) &&
       ((ControllerVer & 0xFF) <= SD_MMC_HC_CTRL_VER_420))
   {
@@ -1376,7 +1388,10 @@ Voltage33Retry:
         goto Error;
       }
 
-      SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+      Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+      if (EFI_ERROR (Status)) {
+        goto Error;
+      }
       if (((PresentState >> 20) & 0xF) != 0) {
         DEBUG ((DEBUG_ERROR, "SdCardIdentification: SwitchVoltage fails with PresentState = 0x%x\n", PresentState));
         Status = EFI_DEVICE_ERROR;
@@ -1396,13 +1411,19 @@ Voltage33Retry:
 
       gBS->Stall (1000);
 
-      SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+      Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+      if (EFI_ERROR (Status)) {
+        goto Error;
+      }
       if (((PresentState >> 20) & 0xF) != 0xF) {
         //
         // Delay 50 milliseconds in order for clock to stabilize, retry reading the SD_MMC_HC_PRESENT_STATE
         //
         gBS->Stall (50000);
-        SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+        Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_PRESENT_STATE, TRUE, sizeof (PresentState), &PresentState);
+        if (EFI_ERROR (Status)) {
+          goto Error;
+        }
         if (((PresentState >> 20) & 0xF) != 0xF) {
           DEBUG ((DEBUG_ERROR, "SdCardIdentification: SwitchVoltage fails with PresentState = 0x%x, It should be 0xF\n", PresentState));
           //
